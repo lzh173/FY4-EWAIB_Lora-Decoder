@@ -324,12 +324,11 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
         // Resample only the section needed by the candidate; never copy a full recording.
         const std::size_t margin = static_cast<std::size_t>(std::ceil((cfg.timing_search_symbols + 3) * sf_samples));
         const std::size_t first = c.sample_offset > margin ? c.sample_offset - margin : 0;
-        // Explicit-header packets up to 255 bytes at SF7/CR4/8 need ~824 symbols;
-    // retain margin for the preamble and timing search across all SF7..SF12.
-    const std::size_t max_len = static_cast<std::size_t>(std::ceil(1100 * sf_samples));
-        const std::size_t last = first + std::min(max_len, iq.size() - first);
-        auto y = resample(iq, fs, cfg.bandwidth_hz, first, last, c.inverted, cfg.cfo_hz);
-        Fine fine(y, ref, fft_size);
+        // Most candidates fail the header check: resample only the preamble and header first.
+        const std::size_t header_end = std::min(iq.size(), c.sample_offset +
+            static_cast<std::size_t>(std::ceil((cfg.timing_search_symbols + 26) * sf_samples)));
+        auto header_y = resample(iq, fs, cfg.bandwidth_hz, first, header_end, c.inverted, cfg.cfo_hz);
+        Fine fine(header_y, ref, fft_size);
         const double around = (static_cast<double>(c.sample_offset) - first) * 2 * cfg.bandwidth_hz / fs;
         bool accepted = false;
         const int step_count = static_cast<int>(std::llround(cfg.timing_search_symbols * 4));
@@ -377,8 +376,17 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
                     const int block_count = (ndata - (cfg.sf - 2 - 5) + ppm - 1) / ppm;
                     const int total = 8 + block_count * (cr + 4);
                     if (total > 1024) continue;
+                    const double last_symbol = p0 + (header_pos + total - 1) * n;
+                    if (last_symbol < 0) continue;
+                    const double required = first + (last_symbol + n + 2) * fs / (2 * cfg.bandwidth_hz);
+                    if (required > iq.size()) continue;
+                    const std::size_t payload_end = std::min(iq.size(),
+                        static_cast<std::size_t>(std::ceil(required)) + 16);
+                    auto payload_y = resample(iq, fs, cfg.bandwidth_hz, first,
+                                              payload_end, c.inverted, cfg.cfo_hz);
+                    Fine payload_fine(payload_y, ref, fft_size);
                     for (int i = 8; i < total; ++i) {
-                        int bin = fine.peak(p0 + (header_pos + i) * n);
+                        int bin = payload_fine.peak(p0 + (header_pos + i) * n);
                         if (bin < 0) break;
                         symbols.push_back(wrap(static_cast<int>(std::llround(wrap(bin - cfo, fine.bin_count) / scale)), mod));
                     }

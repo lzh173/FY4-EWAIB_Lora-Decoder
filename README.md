@@ -71,6 +71,6 @@ The Windows build copies the required MSYS2 UCRT runtime DLLs (including FFTW3f 
 
 ## Performance and source control
 
-On this machine, the SF9/BW812500 3-second regression scan took approximately 22.5 s with the built-in FFT and 14.2 s with FFTW3f; SF9/BW500000 4-second scan took 13.2 s and 9.3 s respectively. Both backends returned identical CRC-valid payload hashes, and bounded preamble scanning avoids reprocessing the entire overlap at each step. Times depend on disk and CPU.
+On this machine, the SF9/BW812500 3-second regression scan took approximately 22.5 s with the built-in FFT and 14.2 s with FFTW3f; SF9/BW500000 4-second scan took 13.2 s and 9.3 s respectively. Header-guided resampling now reads only the preamble/header for candidate validation and extends to the payload only after a valid header; for the dense 2026-12-05 recording, the first 5 seconds took 32.5 s versus 48.6 s before this change, with identical 21 payload hashes. The entire 133.456-second recording yielded 595 CRC-valid packets. Bounded preamble scanning avoids reprocessing the entire overlap at each step. Times depend on disk and CPU.
 
 This folder is an independent Git repository. The `.gitignore` excludes build/release output, decoder exports and IQ captures; it does not affect the GGAK reference repository or GNU Radio.

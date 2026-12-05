@@ -16,4 +16,8 @@ FFTW3f benchmark SF9/BW812500 first 3 s: 14.17 s versus 22.51 s built-in FFT; sa
 FFTW3f benchmark SF9/BW500000 first 4 s: 9.31 s versus 13.19 s built-in FFT; same 7 CRC-valid packets
 FFTW-disabled build: PASS; first 1 s December CS8 yields 2 packets with matching hashes
 Reference GGAK repository: git status clean
+2026-12-05 recording, 2048000 SPS / SF9 / BW812500, first 5 s: 21 CRC-valid packets; all payload SHA-256 values and times match the pre-optimization decoder.
+Header-guided resampling for new recording first 5 s: 32.54 s versus 48.57 s before this change (single-run measurements; timing varies by load).
+2026-12-05 complete 133.456 s recording: 595 CRC-valid packets from 273317120 IQ samples; 455 x 255 bytes, 105 x 64 bytes, 35 x 10 bytes, 491 unique SHA-256 payloads.
+Full recording exported to ignored directory decoded-new-optimized; CSV has 595 rows and first/last packet times 0.167966 / 133.105038 s.
 Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.

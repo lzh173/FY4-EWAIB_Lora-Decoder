@@ -8,6 +8,7 @@
 /test-*/
 /output/
 /decoded/
+/decoded-*/
 *.cs8
 *.ziq
 *.wav
