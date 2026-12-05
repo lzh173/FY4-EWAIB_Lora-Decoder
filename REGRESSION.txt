@@ -1,0 +1,19 @@
+Build: PASS (MSYS2 UCRT64 GCC 16.1, CMake/Ninja)
+Standalone GUI launch: PASS (alive after 2 seconds)
+Build output: EXE plus five MSYS2 runtime DLLs (including optional FFTW3f) copied automatically
+CS8 SF9/BW812500 first 3 s: 8 CRC-valid 255-byte packets; SHA-256 632347b49d0ed0cdd6b059f802100e6d9a992eef25dd4d8ab01b7ab64b6751cf
+CS8 SF9/BW500000 first 4 s: 7 CRC-valid 227-byte packets (including one previously missed at 3.569 s); SHA-256 8aa8c11619b7a65516800f6746e17e04fd2e5c36ba957c1862e1f0df6d38e9c4
+WAV16 auto-detect SF9/BW500000 first 2 s: 3 CRC-valid packets; matching 227-byte hash
+Compressed ZIQ fixture generated from CRC-positive December CS8 first 1 s: 2 CRC-valid packets; matching 255-byte hash
+Truncated CS8 --seconds 0.57: 1 complete 255-byte packet recovered near end; exact 1641599 IQ samples read
+Invalid BW > CS8 sample rate: clean exit 2, no crash
+Raw CS8 without --rate: clean exit 2
+Excessive SF12/narrow-BW memory window: clean exit 1, no crash
+Chinese GUI: screenshot verified complete glyphs and non-overlapping parameters
+GUI export all: 2 indexed 255-byte BIN files + packets.csv written to project decoded directory; both hashes match known payload
+GUI export selected: CSV contains only the selected packet; pre-existing BIN files remain untouched
+FFTW3f benchmark SF9/BW812500 first 3 s: 14.17 s versus 22.51 s built-in FFT; same 8 CRC-valid packets
+FFTW3f benchmark SF9/BW500000 first 4 s: 9.31 s versus 13.19 s built-in FFT; same 7 CRC-valid packets
+FFTW-disabled build: PASS; first 1 s December CS8 yields 2 packets with matching hashes
+Reference GGAK repository: git status clean
+Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.

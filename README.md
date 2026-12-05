@@ -1,0 +1,76 @@
+# LoRa Baseband Decoder
+
+Standalone Dear ImGui desktop and command-line decoder for recorded LoRa-style CSS baseband. The GGAK project was used only as the ImGui/GLFW build reference; this is a separate project and does not modify GNU Radio.
+
+## Inputs
+
+- Raw signed interleaved 8-bit IQ (`.cs8`), with sample rate supplied by the user.
+- SatDump `ZIQ_` containers (`.ziq`): compressed or uncompressed signed 8/16-bit interleaved IQ, container sample rate and annotation parsing, streaming zstd decompression.
+- Stereo 16-bit PCM IQ WAV (`.wav`), sample rate from the WAV header.
+
+Files are processed in bounded streaming blocks. A complete recording is not loaded into memory.
+
+## Decoder
+
+- Configurable SF7 through SF12 and bandwidth.
+- Normal IQ, conjugated/inverted IQ, or both.
+- LDRO automatic, enabled, disabled, or both.
+- Repeated-chirp preamble search, timing refinement, paired-bin zero-padded FFT peak selection, explicit header, diagonal deinterleaving, Hamming decode, dewhitening, and CRC-16 validation.
+- Only explicit-header packets with a transmitted payload CRC are reported as decoded packets. Header-only candidates and CRC failures are counted as candidates but are not exported as payloads.
+- Background worker, progress display, packet table, hex/ASCII preview, stop control, and binary/CSV export.
+- Chinese GUI with Windows Chinese font fallback, file/folder pickers, bounded scan duration and selected/all export feedback.
+- Optional FFTW3f backend accelerates repeated FFTs; without FFTW the built-in radix-2 transform remains available.
+
+The FEC/whitening path reproduces the supplied FY-4A decoder implementation. This is a **custom explicit-header + payload-CRC profile**, not a universal implementation of every LoRa PHY profile. Implicit-header packets, packets without a transmitted payload CRC, and alternate header/whitening/CRC conventions are not decoded. SF7-SF12 controls are parameterized, but only SF9/BW500000 and SF9/BW812500 have been validated against CRC-positive recordings. To bound memory, configurations requiring more than 12 million IQ samples per packet window (including the scan advance) are rejected with an error.
+
+## Build on Windows
+
+Use the MSYS2 UCRT64 toolchain. With network access, CMake fetches GLFW 3.4 and Dear ImGui 1.91.9b:
+
+```powershell
+$env:PATH = "D:\MSYS2\ucrt64\bin;D:\MSYS2\usr\bin;$env:PATH"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+For an offline build, point CMake at existing source trees:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DLORA_GLFW_SOURCE_DIR=D:\path\to\glfw-src `
+  -DLORA_IMGUI_SOURCE_DIR=D:\path\to\imgui-src
+cmake --build build --parallel
+```
+
+The MSYS2 packages `mingw-w64-ucrt-x86_64-zstd`, CMake, Ninja, GCC, and OpenGL development support are required. `mingw-w64-ucrt-x86_64-fftw` is optional; CMake enables the FFTW3f accelerator automatically when available (set `-DLORA_USE_FFTW=OFF` to use the built-in FFT). Required runtime DLLs are copied beside the EXE after a Windows build.
+
+## GUI
+
+Run `lora_baseband.exe`. Choose the recording, format, sample rate for raw CS8, bandwidth, SF, IQ polarity and LDRO policy, then press **开始解码**. For ZIQ and WAV the container sample rate overrides the CS8 field. The default export directory is `decoded` under the current working directory (shown as an absolute path in the GUI); you may edit it or use **选择...**. **导出全部** writes one indexed `.bin` per packet plus `packets.csv`; select a packet in the table and use **导出选中** to export just that packet. Export never deletes previously created `.bin` files in an existing folder; `packets.csv` reflects only the most recent export to that folder. The GUI shows a success path or an error after export.
+
+## Command line
+
+```powershell
+lora_baseband.exe --input recording.cs8 --format cs8 --rate 2880000 `
+  --bw 812500 --sf 9 --iq both --ldro both --output decoded
+
+lora_baseband.exe --input recording.ziq --format auto `
+  --bw 500000 --sf 9 --iq both --ldro both --output decoded
+```
+
+`--rate` is required for raw CS8 and ignored for ZIQ/WAV containers. Add `--seconds N` for a bounded diagnostic scan. The CLI returns a nonzero status for invalid inputs or a failed read/decode; only CRC-valid payloads are exported.
+
+## Verified regression recordings
+
+- `2026-12-01_15-06-21_2880000SPS_1697000000Hz.cs8`, SF9/BW812500: the first 3 seconds produce 8 CRC-valid 255-byte packets, SHA-256 `632347b49d0ed0cdd6b059f802100e6d9a992eef25dd4d8ab01b7ab64b6751cf`.
+- `2026-10-01_17-09-07_2048000SPS_1697000000Hz.cs8`, SF9/BW500000: the first 4 seconds produce 7 CRC-valid 227-byte packets with bounded candidate scanning (one additional complete packet starts at 3.569 s), SHA-256 `8aa8c11619b7a65516800f6746e17e04fd2e5c36ba957c1862e1f0df6d38e9c4`.
+- A compressed SatDump ZIQ was opened, streamed, and scanned without extraction to disk. In addition, a 1-second CRC-positive ZIQ fixture generated from the December CS8 recording yielded two 255-byte packets with the same SHA-256; this verifies container reading, decompression and decoding end to end.
+- Truncating the December CS8 input to 0.57 seconds still recovers a complete packet near the end, verifying that short complete packets are not discarded by the maximum-packet window check.
+
+The Windows build copies the required MSYS2 UCRT runtime DLLs (including FFTW3f if enabled) beside `build/lora_baseband.exe`. The `release` directory contains a ready-to-run copy with the same DLLs.
+
+## Performance and source control
+
+On this machine, the SF9/BW812500 3-second regression scan took approximately 22.5 s with the built-in FFT and 14.2 s with FFTW3f; SF9/BW500000 4-second scan took 13.2 s and 9.3 s respectively. Both backends returned identical CRC-valid payload hashes, and bounded preamble scanning avoids reprocessing the entire overlap at each step. Times depend on disk and CPU.
+
+This folder is an independent Git repository. The `.gitignore` excludes build/release output, decoder exports and IQ captures; it does not affect the GGAK reference repository or GNU Radio.

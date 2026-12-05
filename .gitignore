@@ -1,0 +1,22 @@
+# CMake and generated binaries
+/build/
+/release/
+/build-*/
+
+# Decoder runs and sample artifacts
+/baseline-perf/
+/test-*/
+/output/
+/decoded/
+*.cs8
+*.ziq
+*.wav
+*.7z
+imgui.ini
+
+# Editor and OS state
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
