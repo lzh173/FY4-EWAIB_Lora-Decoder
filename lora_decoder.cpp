@@ -96,6 +96,27 @@ std::vector<cf> reference(int samples, double fs, double bw, int mod) {
     return ref;
 }
 
+const std::vector<cf>& cached_reference(int samples, double fs, double bw, int mod) {
+    struct Cache {
+        int samples;
+        int mod;
+        double fs;
+        double bw;
+        std::vector<cf> value;
+    };
+    thread_local std::vector<Cache> caches;
+    const auto match = [&](const Cache& c) {
+        return c.samples == samples && c.mod == mod && c.fs == fs && c.bw == bw;
+    };
+    auto found = std::find_if(caches.begin(), caches.end(), match);
+    if (found == caches.end()) {
+        if (caches.size() >= 4) caches.clear();
+        caches.push_back({samples, mod, fs, bw, reference(samples, fs, bw, mod)});
+        found = std::prev(caches.end());
+    }
+    return found->value;
+}
+
 std::vector<Candidate> detect_one(const std::vector<cf>& iq, double fs,
                                   const Config& cfg, bool inverted, std::size_t scan_samples,
                                   std::size_t w_begin, std::size_t w_end) {
@@ -107,7 +128,7 @@ std::vector<Candidate> detect_one(const std::vector<cf>& iq, double fs,
     const std::size_t windows = 1 + (scan_samples - n) / hop;
     w_end = std::min(w_end, windows);
     if (w_begin >= w_end) return {};
-    auto ref = reference(n, fs, cfg.bandwidth_hz, mod);
+    const auto& ref = cached_reference(n, fs, cfg.bandwidth_hz, mod);
     std::vector<cf> work(mod);
     std::array<int, 2> last_bin{{-1, -1}}, streak{{0, 0}};
     std::array<float, 2> strongest{{0, 0}};
@@ -159,12 +180,15 @@ std::vector<Candidate> detect_one(const std::vector<cf>& iq, double fs,
 // Band-limited fractional interpolation. Output grid is exactly 2*BW samples/s;
 // scale by the normalized tap sum for unit gain also near the block edges.
 std::vector<cf> resample(const std::vector<cf>& x, double fs, double bw,
-                         std::size_t first, std::size_t last, bool inverted, double cfo) {
+                         std::size_t first, std::size_t last, bool inverted, double cfo,
+                         const std::vector<cf>* prefix = nullptr) {
     const double out_fs = 2 * bw;
     const std::size_t count = static_cast<std::size_t>(std::ceil((last - first) * out_fs / fs)) + 2;
     std::vector<cf> y(count);
+    const std::size_t reused = prefix ? std::min(count, prefix->size()) : 0;
+    if (reused) std::copy_n(prefix->begin(), reused, y.begin());
     const double cutoff = std::min(1., bw / fs) * .98;
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = reused; i < count; ++i) {
         const double t = first + i * fs / out_fs;
         const std::int64_t center = static_cast<std::int64_t>(std::floor(t));
         cf acc(0, 0);
@@ -334,7 +358,7 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
     const int n = 2 * mod, fft_size = 1 << static_cast<int>(std::ceil(std::log2(n * 10)));
     const double scale = static_cast<double>(fft_size) / n;
     const double sf_samples = static_cast<double>(mod) * fs / cfg.bandwidth_hz;
-    auto ref = reference(n, 2 * cfg.bandwidth_hz, cfg.bandwidth_hz, mod);
+    const auto& ref = cached_reference(n, 2 * cfg.bandwidth_hz, cfg.bandwidth_hz, mod);
     for (const Candidate& c : candidates) {
         if ((c.inverted && cfg.iq_mode == IqMode::Normal) ||
             (!c.inverted && cfg.iq_mode == IqMode::Inverted) || c.sample_offset >= iq.size()) continue;
@@ -400,7 +424,7 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
                     const std::size_t payload_end = std::min(iq.size(),
                         static_cast<std::size_t>(std::ceil(required)) + 16);
                     auto payload_y = resample(iq, fs, cfg.bandwidth_hz, first,
-                                              payload_end, c.inverted, cfg.cfo_hz);
+                                              payload_end, c.inverted, cfg.cfo_hz, &header_y);
                     Fine payload_fine(payload_y, ref, fft_size);
                     for (int i = 8; i < total; ++i) {
                         int bin = payload_fine.peak(p0 + (header_pos + i) * n);

@@ -143,12 +143,17 @@ void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs
     const std::size_t read_size=std::min<std::size_t>(advance,262144);
     const std::uint64_t limit=max_seconds>0 ? static_cast<std::uint64_t>(max_seconds*fsample) : 0;
     std::vector<std::complex<float>> data;
+    data.reserve(window + advance + read_size);
     std::uint64_t start=0,seen=0,candidate_count=0;
     std::vector<Result> results;
+    results.reserve(1024);
+    lora::iq::Block block;
     auto report=[&](const std::string& message,bool finished=false) {
         std::lock_guard<std::mutex> lock(state.mutex);
         state.status=message; state.samples_read=seen; state.candidates=candidate_count;
-        if(state.packets.size()!=results.size()) state.packets=results;
+        if(state.packets.size()<results.size())
+            state.packets.insert(state.packets.end(),results.begin()+static_cast<std::ptrdiff_t>(state.packets.size()),results.end());
+        else if(state.packets.size()>results.size()) state.packets=results;
         state.finished=finished; state.running=!finished;
     };
     {
@@ -158,7 +163,7 @@ void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs
     bool eof=false;
     while(!state.stop) {
         while(!eof && data.size()<window+advance && !state.stop) {
-            lora::iq::Block block;
+            block.samples.clear();
             const std::size_t needed=limit ? static_cast<std::size_t>(std::min<std::uint64_t>(read_size,limit-seen)) : read_size;
             if(needed==0) { eof=true; break; }
             if(!reader.read(block,needed,error)) {
@@ -186,7 +191,7 @@ void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs
             auto packets=lora::decode_window(data,fsample,config,&candidate);
             for(auto& packet:packets) {
                 double time=static_cast<double>(start+packet.sample_offset)/fsample;
-                bool duplicate=std::any_of(results.begin(),results.end(),[&](const Result& previous) {
+                const bool duplicate=std::any_of(results.begin(),results.end(),[&](const Result& previous) {
                     return std::abs(previous.time-time)<.02 && previous.packet.payload==packet.payload;
                 });
                 if(!duplicate) {
@@ -382,7 +387,9 @@ void gui(int argc,char** argv) {
         {std::lock_guard<std::mutex> lock(state.mutex);
          running=state.running;status=state.status;error=state.error;processed=state.samples_read;
          total=state.total_samples;candidates=state.candidates;rate=state.rate;
-         if(packets.size()!=state.packets.size()) packets=state.packets;}
+         if(packets.size()<state.packets.size())
+             packets.insert(packets.end(),state.packets.begin()+static_cast<std::ptrdiff_t>(packets.size()),state.packets.end());
+         else if(packets.size()>state.packets.size()) packets=state.packets;}
         ImGui::Separator();
         if(!running) {
             if(ImGui::Button("开始解码",ImVec2(118,34))) {

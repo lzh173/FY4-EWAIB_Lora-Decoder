@@ -24,4 +24,7 @@ SW business replay: PASS; 595 frames -> 5 unique CRC32-valid files, receptions 7
 Business memory mode: PASS; no output directory is required to retain completed files.
 Business late output path: PASS; applying a directory flushed all 5 existing in-memory files and future files use the same path.
 Business GUI: PASS build and startup; right panel shows file list, size, reception count, CRC status, product metadata, ASCII/HEX preview, and memory/disk mode.
+Performance cache/reuse pass, dense 2026-12-05 first 5 s: baseline 23.29/22.31 s; optimized 18.74/18.92/19.10 s (about 17.0% average improvement); same 21 packet CSV, timestamps and payload SHA-256 values.
+Optimized 20 s scan: 89 packets; timestamps and payload hashes exactly match the first 89 full-capture entries; next packet straddles the time cutoff.
+Optimized ZIQ regression: FFTW and built-in FFT builds both recovered 2 packets with identical payload hashes.
 Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.
