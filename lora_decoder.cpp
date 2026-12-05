@@ -5,7 +5,9 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #ifdef LORA_HAS_FFTW
 #include <fftw3.h>
 #endif
@@ -44,6 +46,9 @@ void fft(std::vector<cf>& a) {
     const auto size=static_cast<int>(a.size());
     auto plan=std::find_if(plans.begin(),plans.end(),[&](const auto& entry){return entry->size==size;});
     if(plan==plans.end()) {
+        // FFTW planning is not thread-safe; execution below is.
+        static std::mutex planner;
+        std::lock_guard<std::mutex> guard(planner);
         plans.push_back(std::make_unique<Plan>(size));
         plan=std::prev(plans.end());
     }
@@ -92,20 +97,24 @@ std::vector<cf> reference(int samples, double fs, double bw, int mod) {
 }
 
 std::vector<Candidate> detect_one(const std::vector<cf>& iq, double fs,
-                                  const Config& cfg, bool inverted, std::size_t scan_samples) {
+                                  const Config& cfg, bool inverted, std::size_t scan_samples,
+                                  std::size_t w_begin, std::size_t w_end) {
     const int mod = 1 << cfg.sf;
     const int n = static_cast<int>(std::llround(mod * fs / cfg.bandwidth_hz));
     scan_samples = scan_samples ? std::min(scan_samples, iq.size()) : iq.size();
     if (n <= 0 || scan_samples < static_cast<std::size_t>(n) * 20) return {};
     const int hop = std::max(1, static_cast<int>(std::llround(n / 2.0)));
     const std::size_t windows = 1 + (scan_samples - n) / hop;
+    w_end = std::min(w_end, windows);
+    if (w_begin >= w_end) return {};
     auto ref = reference(n, fs, cfg.bandwidth_hz, mod);
     std::vector<cf> work(mod);
     std::array<int, 2> last_bin{{-1, -1}}, streak{{0, 0}};
     std::array<float, 2> strongest{{0, 0}};
     std::vector<Candidate> found;
-    // Keep only two phase histories, not one entry per window or an IQ-sized FFT batch.
-    for (std::size_t w = 0; w < windows; ++w) {
+    // Warm up the 12-window history so chunk boundaries reproduce the serial result.
+    const std::size_t warm = w_begin > 12 ? w_begin - 12 : 0;
+    for (std::size_t w = warm; w < w_end; ++w) {
         const std::size_t start = w * static_cast<std::size_t>(hop);
         for (int k = 0; k < mod; ++k) {
             const std::size_t index = start + static_cast<std::size_t>(k) * n / mod;
@@ -135,8 +144,9 @@ std::vector<Candidate> detect_one(const std::vector<cf>& iq, double fs,
         strongest[r] = same ? std::max(strongest[r], sharpness) : sharpness;
         if (streak[r] == 5) {
             const std::size_t first = w >= 12 ? w - 12 : 0;
-            found.push_back({first * static_cast<std::size_t>(hop), 6, inverted,
-                             bin, strongest[r]});
+            if (first >= w_begin)
+                found.push_back({first * static_cast<std::size_t>(hop), 6, inverted,
+                                 bin, strongest[r]});
         } else if (same && streak[r] > 5 && !found.empty() && found.back().inverted == inverted &&
                    found.back().sample_offset + static_cast<std::size_t>(2 * hop * (streak[r] + 1)) >= start) {
             found.back().run_symbols = streak[r] + 1;
@@ -295,13 +305,20 @@ bool ldro_allowed(LdroMode mode, bool ldro, int sf, double bw) {
 std::vector<Candidate> detect_candidates(const std::vector<cf>& iq, double fs,
                                          const Config& cfg, std::size_t scan_samples) {
     validate(fs, cfg);
+    scan_samples = scan_samples ? std::min(scan_samples, iq.size()) : iq.size();
+    const int mod = 1 << cfg.sf;
+    const int n = static_cast<int>(std::llround(mod * fs / cfg.bandwidth_hz));
+    // Detection stays single-threaded: a chunked FFTW variant was not deterministic
+    // under concurrent load, and a silent change in packet recovery is worse than
+    // lower CPU use. The verified speedups are FFTW plans and header-first resampling.
     std::vector<Candidate> found;
-    if (cfg.iq_mode != IqMode::Inverted) {
-        auto v = detect_one(iq, fs, cfg, false, scan_samples);
-        found.insert(found.end(), v.begin(), v.end());
-    }
+    if (n <= 0 || scan_samples < static_cast<std::size_t>(n) * 20) return found;
+    const int hop = std::max(1, static_cast<int>(std::llround(n / 2.0)));
+    const std::size_t windows = 1 + (scan_samples - n) / hop;
+    if (cfg.iq_mode != IqMode::Inverted)
+        found = detect_one(iq, fs, cfg, false, scan_samples, 0, windows);
     if (cfg.iq_mode != IqMode::Normal) {
-        auto v = detect_one(iq, fs, cfg, true, scan_samples);
+        auto v = detect_one(iq, fs, cfg, true, scan_samples, 0, windows);
         found.insert(found.end(), v.begin(), v.end());
     }
     return found;
