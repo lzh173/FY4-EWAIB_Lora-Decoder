@@ -1,5 +1,6 @@
 #include "lora_iq.h"
 #include "lora_decoder.h"
+#include "lora_business.h"
 #include "imgui.h"
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -48,6 +49,7 @@ struct State {
     std::uint64_t candidates = 0;
     double rate = 0;
     std::vector<Result> packets;
+    lora::Assembler business;
     ~State() { stop = true; if(worker.joinable()) worker.join(); }
 };
 struct Settings {
@@ -187,7 +189,10 @@ void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs
                 bool duplicate=std::any_of(results.begin(),results.end(),[&](const Result& previous) {
                     return std::abs(previous.time-time)<.02 && previous.packet.payload==packet.payload;
                 });
-                if(!duplicate) results.push_back({time,std::move(packet)});
+                if(!duplicate) {
+                    state.business.ingest(packet.payload,time);
+                    results.push_back({time,std::move(packet)});
+                }
             }
         }
         if(eof) break;
@@ -211,6 +216,7 @@ void start(State& state,const Settings& settings) {
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         state.packets.clear(); state.error.clear(); state.candidates=0; state.samples_read=0;
+        state.business.clear();
         state.running=true; state.finished=false; state.status="正在打开"; state.input=settings.path;
     }
     lora::Config config;
@@ -331,6 +337,9 @@ void gui(int argc,char** argv) {
     int selected=-1;char export_path[2048]={};
     std::string ui_error,ui_notice,export_source;
     std::vector<Result> packets;
+    std::vector<lora::CompletedFile> business_files;
+    int selected_business=-1;
+    char business_path[2048] = {};
     auto default_export=[&]() {
         if(!settings.path[0]) return;
         try {
@@ -398,8 +407,18 @@ void gui(int argc,char** argv) {
             else ImGui::Text("已扫描 %.2f 秒",duration);
         }
         if(!error.empty() || !ui_error.empty())ImGui::TextColored(ImVec4(1,.46,.45,1),"%s",(!error.empty()?error:ui_error).c_str());
-        ImGui::Separator();ImGui::Text("数据包  %zu",packets.size());
-        const float table_height=std::max(140.f,ImGui::GetContentRegionAvail().y-238.f);
+        business_files=state.business.files();
+         const auto applied_business_path=state.business.output_directory();
+         const bool business_persisted=!applied_business_path.empty();
+         if(selected_business>=static_cast<int>(business_files.size())) selected_business=-1;
+         ImGui::Separator();
+         if(ImGui::BeginTable("workspace_split",2,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_Resizable,ImVec2(-1,-1))) {
+         ImGui::TableSetupColumn("packet_pane",ImGuiTableColumnFlags_WidthStretch,1.7f);
+         ImGui::TableSetupColumn("business_pane",ImGuiTableColumnFlags_WidthStretch,1.0f);
+         ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
+         ImGui::BeginChild("packet_workspace",ImVec2(0,0),false);
+         ImGui::Text("数据包  %zu",packets.size());
+        const float table_height=std::max(120.f,ImGui::GetContentRegionAvail().y-228.f);
         if(ImGui::BeginTable("packets",6,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollY|ImGuiTableFlags_Resizable,ImVec2(-1,table_height))) {
             ImGui::TableSetupColumn("时间 / 秒",ImGuiTableColumnFlags_WidthFixed,115.f);
             ImGui::TableSetupColumn("字节",ImGuiTableColumnFlags_WidthFixed,70.f);
@@ -455,7 +474,46 @@ void gui(int argc,char** argv) {
         ImGui::BeginDisabled(selected<0 || selected>=static_cast<int>(packets.size()));
         if(ImGui::Button("导出选中",ImVec2(116,31)))do_export(selected);
         ImGui::EndDisabled();
-        if(!ui_notice.empty()) {ImGui::SameLine();ImGui::TextColored(ImVec4(.42f,.84f,.63f,1),"%s",ui_notice.c_str());}
+        ImGui::EndChild();
+         ImGui::TableSetColumnIndex(1);
+         ImGui::BeginChild("business_workspace",ImVec2(0,0),false);
+         ImGui::Text("业务文件  %zu",business_files.size());ImGui::SameLine();
+         ImGui::TextColored(business_persisted?ImVec4(.42f,.84f,.63f,1):ImVec4(.85f,.72f,.38f,1),"%s",business_persisted?"动态落盘":"仅内存");
+         ImGui::TextDisabled("路径留空时只保存在内存；设置后已有和后续文件均落盘");
+         ImGui::SetNextItemWidth(-128);
+         const bool enter_business_path=ImGui::InputTextWithHint("##business_path","业务文件目录（可留空）",business_path,sizeof(business_path),ImGuiInputTextFlags_EnterReturnsTrue);
+         ImGui::SameLine();
+ #ifdef _WIN32
+         if(ImGui::Button("选择",ImVec2(52,0)) && browse_directory(business_path,sizeof(business_path))) {
+             try { state.business.set_output_directory(fs::absolute(fs::u8path(business_path))); ui_notice="业务文件目录已应用"; } catch(const std::exception& ex) {ui_error=ex.what();}
+         }
+ #endif
+         if(enter_business_path) {
+             try { state.business.set_output_directory(business_path[0]?fs::absolute(fs::u8path(business_path)):fs::path{}); ui_notice=business_path[0]?"业务文件目录已应用":"业务文件改为仅内存"; }
+             catch(const std::exception& ex) {ui_error=ex.what();}
+         }
+         if(ImGui::SmallButton("应用路径")) {
+              try { state.business.set_output_directory(business_path[0]?fs::absolute(fs::u8path(business_path)):fs::path{}); ui_notice=business_path[0]?"业务文件目录已应用":"业务文件改为仅内存"; } catch(const std::exception& ex) {ui_error=ex.what();}
+          }
+          const float business_height=std::max(120.f,ImGui::GetContentRegionAvail().y-150.f);
+         if(ImGui::BeginTable("business_files",4,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollY|ImGuiTableFlags_Resizable,ImVec2(-1,business_height))) {
+             ImGui::TableSetupColumn("文件名");ImGui::TableSetupColumn("字节",ImGuiTableColumnFlags_WidthFixed,54.f);ImGui::TableSetupColumn("次数",ImGuiTableColumnFlags_WidthFixed,45.f);ImGui::TableSetupColumn("状态",ImGuiTableColumnFlags_WidthFixed,54.f);ImGui::TableHeadersRow();
+             ImGuiListClipper business_clipper;business_clipper.Begin(static_cast<int>(business_files.size()));
+             while(business_clipper.Step()) for(int i=business_clipper.DisplayStart;i<business_clipper.DisplayEnd;++i) {
+                 const auto& f=business_files[i];ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
+                 const std::string label=f.name+"##business_file_"+std::to_string(i);if(ImGui::Selectable(label.c_str(),selected_business==i,ImGuiSelectableFlags_SpanAllColumns)) selected_business=i;
+                 ImGui::TableSetColumnIndex(1);ImGui::Text("%zu",f.data.size());ImGui::TableSetColumnIndex(2);ImGui::Text("%llu",static_cast<unsigned long long>(f.receptions));ImGui::TableSetColumnIndex(3);ImGui::TextUnformatted(f.crc_valid?"CRC OK":"异常");
+             }
+             ImGui::EndTable();
+         }
+         if(selected_business>=0 && selected_business<static_cast<int>(business_files.size())) {
+             const auto& f=business_files[selected_business];ImGui::TextWrapped("%s",f.name.c_str());ImGui::Text("ID %08X | %u 段 | %.3f—%.3f 秒",f.id,unsigned(f.segment_count),f.first_time,f.last_time);
+             if(f.product) ImGui::Text("产品 %s | 来源 %s | 时间 %s",f.product->product.c_str(),f.product->source.c_str(),f.product->timestamp_bcd.c_str());
+             ImGui::BeginChild("business_preview",ImVec2(-1,68),ImGuiChildFlags_Borders);ImGui::TextWrapped("ASCII: %s\nHEX: %s",ascii(f.data,100).c_str(),hex(f.data,64).c_str());ImGui::EndChild();
+         } else ImGui::TextDisabled("选择文件查看产品头、时间和内容预览");
+         ImGui::EndChild();ImGui::EndTable();
+          }
+         if(!ui_notice.empty()) {ImGui::SameLine();ImGui::TextColored(ImVec4(.42f,.84f,.63f,1),"%s",ui_notice.c_str());}
         ImGui::End();ImGui::Render();
         int width,height;glfwGetFramebufferSize(window,&width,&height);
         glViewport(0,0,width,height);glClearColor(.09f,.105f,.11f,1);glClear(GL_COLOR_BUFFER_BIT);

@@ -34,7 +34,7 @@ target_include_directories(imgui_backend PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOUR
 target_link_libraries(imgui_backend PUBLIC glfw)
 find_path(ZSTD_INCLUDE_DIR zstd.h REQUIRED)
 find_library(ZSTD_LIBRARY NAMES zstd REQUIRED)
-add_library(lora_engine STATIC lora_iq.cpp lora_decoder.cpp)
+add_library(lora_engine STATIC lora_iq.cpp lora_decoder.cpp lora_business.cpp)
 target_include_directories(lora_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${ZSTD_INCLUDE_DIR})
 target_link_libraries(lora_engine PUBLIC ${ZSTD_LIBRARY})
 option(LORA_USE_FFTW "Use FFTW3f for repeated FFTs when installed" ON)

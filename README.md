@@ -73,4 +73,14 @@ The Windows build copies the required MSYS2 UCRT runtime DLLs (including FFTW3f 
 
 On this machine, the SF9/BW812500 3-second regression scan took approximately 22.5 s with the built-in FFT and 14.2 s with FFTW3f; SF9/BW500000 4-second scan took 13.2 s and 9.3 s respectively. Header-guided resampling now reads only the preamble/header for candidate validation and extends to the payload only after a valid header; for the dense 2026-12-05 recording, the first 5 seconds took 32.5 s versus 48.6 s before this change, with identical 21 payload hashes. The entire 133.456-second recording yielded 595 CRC-valid packets. Bounded preamble scanning avoids reprocessing the entire overlap at each step. Times depend on disk and CPU.
 
+## SW business-file assembly
+
+CRC-valid LoRa payloads are also passed to the SW business assembler. Type 1 carries a length-prefixed filename followed by BE32 logical length, BE32 IEEE CRC-32, and BE16 segment count; type 2 carries a BE16 segment index, BE16 data length, and bytes; type 3 closes that frame ID with matching segment count and CRC. A file is published only when every segment is present and CRC-32 over the declared-length bytes matches. Repeated identical broadcasts increment a reception counter.
+
+The GUI's right-hand panel lists completed files and previews metadata. With the output path blank, decoded business files remain in memory. Applying a directory writes completed files already in memory and all future completions there; clearing the path returns to memory-only mode. Filenames are sanitized and existing different files are not overwritten.
+
+Regression on `2026-12-05_13-40-36_2048000SPS_1697000000Hz.cs8`: replaying all 595 CRC-valid frames reconstructed five unique products, each CRC-valid: hmF2_GLB (5203 B, 7 receptions), `test.txt` (576 B, 7), daily_Index (33 B, 7), TEC_CHN (4350 B, 6), and hmF2_CHN (4351 B, 6). The content hashes match across full repetitions. One TEC broadcast missed a segment; it was correctly withheld. Restoring the output path after replay wrote all five existing in-memory products.
+
+The product code precedes the `NCSW` source marker and is variable length. Grid-product timestamps are six-byte packed BCD; daily_Index uses a five-byte BCD timestamp. Grid sample units and geographic dimensions remain unverified against a product specification, so raw 8-bit samples are preserved without rescaling.
+
 This folder is an independent Git repository. The `.gitignore` excludes build/release output, decoder exports and IQ captures; it does not affect the GGAK reference repository or GNU Radio.

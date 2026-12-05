@@ -2,6 +2,7 @@
 /build/
 /release/
 /build-*/
+/build - */
 
 # Decoder runs and sample artifacts
 /baseline-perf/

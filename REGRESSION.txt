@@ -20,4 +20,8 @@ Reference GGAK repository: git status clean
 Header-guided resampling for new recording first 5 s: 32.54 s versus 48.57 s before this change (single-run measurements; timing varies by load).
 2026-12-05 complete 133.456 s recording: 595 CRC-valid packets from 273317120 IQ samples; 455 x 255 bytes, 105 x 64 bytes, 35 x 10 bytes, 491 unique SHA-256 payloads.
 Full recording exported to ignored directory decoded-new-optimized; CSV has 595 rows and first/last packet times 0.167966 / 133.105038 s.
+SW business replay: PASS; 595 frames -> 5 unique CRC32-valid files, receptions 7/7/7/6/6; one incomplete TEC cycle withheld.
+Business memory mode: PASS; no output directory is required to retain completed files.
+Business late output path: PASS; applying a directory flushed all 5 existing in-memory files and future files use the same path.
+Business GUI: PASS build and startup; right panel shows file list, size, reception count, CRC status, product metadata, ASCII/HEX preview, and memory/disk mode.
 Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.
