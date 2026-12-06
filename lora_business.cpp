@@ -169,14 +169,41 @@ void Assembler::add_diagnostic_locked(const std::string& note) {
     if (diagnostics_.size() > max_diagnostics) diagnostics_.erase(diagnostics_.begin());
 }
 
-void Assembler::ingest(const std::vector<std::uint8_t>& p, double time) {
+void Assembler::ingest(const std::vector<std::uint8_t>& payload, double time) {
     std::lock_guard<std::mutex> lock(mutex_);
+    const bool prefixed = payload.size() >= 4 && payload[1] == 'S' && payload[2] == 'W';
+    if (prefixed && payload[3] == 2) {
+        if (pending_prefixed_packet_) {
+            auto completed = *pending_prefixed_packet_;
+            completed.push_back(payload.front());
+            ingest_locked(completed, pending_prefixed_time_, false);
+        }
+        pending_prefixed_packet_ = std::vector<std::uint8_t>(payload.begin() + 1, payload.end());
+        pending_prefixed_time_ = time;
+        return;
+    }
+    if (pending_prefixed_packet_) {
+        auto completed = *pending_prefixed_packet_;
+        if (prefixed) completed.push_back(payload.front());
+        ingest_locked(completed, pending_prefixed_time_, false);
+        pending_prefixed_packet_.reset();
+    }
+    if (prefixed) {
+        ingest_locked(std::vector<std::uint8_t>(payload.begin() + 1, payload.end()), time, true);
+    } else {
+        ingest_locked(payload, time, false);
+    }
+}
+
+void Assembler::ingest_locked(const std::vector<std::uint8_t>& payload, double time, bool prefixed) {
+    const auto& p = payload;
     if (p.size() < 3 || p[0] != 'S' || p[1] != 'W') {
         add_diagnostic_locked("Ignored packet: missing SW header");
         return;
     }
     const auto type = p[2];
-    if ((type == 1 && p.size() != kType1Size) || (type == 3 && p.size() != kType3Size) ||
+    if ((type == 1 && p.size() != kType1Size - (prefixed ? 1u : 0u)) ||
+        (type == 3 && p.size() != kType3Size - (prefixed ? 1u : 0u)) ||
         (type != 1 && type != 2 && type != 3)) {
         add_diagnostic_locked("Ignored packet: unsupported type or invalid fixed packet size");
         return;
@@ -233,19 +260,25 @@ void Assembler::ingest(const std::vector<std::uint8_t>& p, double time) {
         } else a.chunks.resize(count);
     } else if (type == 3) {
         const auto count = be16(p, 4);
-        const auto file_id = be32(p, 6);
+        const auto end_id = prefixed ?
+            ((static_cast<std::uint32_t>(p[6]) << 16) | (static_cast<std::uint32_t>(p[7]) << 8) | p[8]) :
+            be32(p, 6);
         if (count == 0) { add_diagnostic_locked("Ignored type 3 packet: zero segment count"); return; }
-        if (a.has_end && (a.count != count || a.file_id != file_id)) {
+        const auto end_matches = [&](std::uint32_t id) {
+            return prefixed ? ((id >> 8) == end_id) : (id == end_id);
+        };
+        if (a.has_end && (a.count != count || !end_matches(a.file_id))) {
             a.invalid = true; a.invalid_reason = "conflicting end packets";
             add_diagnostic_locked("Assembly invalidated: conflicting type 3 end packets");
             return;
         }
-        if (a.has_name && (a.count != count || a.file_id != file_id)) {
+        if (a.has_name && (a.count != count || !end_matches(a.file_id))) {
             a.invalid = true; a.invalid_reason = "metadata/end mismatch";
             add_diagnostic_locked("Assembly invalidated: type 3 end does not match metadata");
             return;
         }
-        a.has_end = true; a.count = count; a.file_id = file_id;
+        a.has_end = true; a.count = count;
+        if (!a.has_name) a.file_id = prefixed ? (end_id << 8) : end_id;
         if (a.chunks.size() > count) {
             a.invalid = true; a.invalid_reason = "segment index exceeds end count";
             add_diagnostic_locked("Assembly invalidated: previously received segment index exceeds type 3 count");
@@ -253,7 +286,10 @@ void Assembler::ingest(const std::vector<std::uint8_t>& p, double time) {
     } else {
         const auto index = be16(p, 4);
         const auto size = be16(p, 6);
-        if (size == 0 || size > kMaxChunk || p.size() != kType2Header + size) {
+        const auto expected_size = kType2Header + size;
+        const auto has_short_capture_tail = prefixed && p.size() + 1 == expected_size;
+        if (size == 0 || size > kMaxChunk ||
+            (p.size() != expected_size && !has_short_capture_tail)) {
             add_diagnostic_locked("Ignored type 2 packet: invalid chunk length"); return;
         }
         if ((a.has_name || a.has_end) && index >= a.count) {
@@ -325,6 +361,7 @@ void Assembler::complete_locked(std::size_t index, double time) {
 void Assembler::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     assemblies_.clear(); files_.clear(); diagnostics_.clear();
+    pending_prefixed_packet_.reset(); pending_prefixed_time_ = 0.0;
 }
 std::vector<CompletedFile> Assembler::files() const {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -68,7 +68,10 @@ private:
     std::vector<CompletedFile> files_;
     std::vector<std::string> diagnostics_;
     std::filesystem::path output_directory_;
+    std::optional<std::vector<std::uint8_t>> pending_prefixed_packet_;
+    double pending_prefixed_time_ = 0.0;
 
+    void ingest_locked(const std::vector<std::uint8_t>& payload, double time, bool short_prefixed);
     void add_diagnostic_locked(const std::string& note);
     void complete_locked(std::size_t index, double time);
     std::filesystem::path write_file_locked(const CompletedFile& file);
