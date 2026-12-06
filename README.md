@@ -25,20 +25,25 @@ The FEC/whitening path reproduces the supplied FY-4A decoder implementation. Thi
 
 ## Build on Windows
 
-Use the MSYS2 UCRT64 toolchain. With network access, CMake fetches GLFW 3.4 and Dear ImGui 1.91.9b:
+Requires MSYS2 with the UCRT64 toolchain. `build.ps1` locates MSYS2 through `-Msys2Root`, then `$env:MSYS2_ROOT`, then the usual install locations:
 
 ```powershell
-$env:PATH = "D:\MSYS2\ucrt64\bin;D:\MSYS2\usr\bin;$env:PATH"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+.\build.ps1
 ```
 
-For an offline build, point CMake at existing source trees:
+With network access, CMake fetches GLFW 3.4 and Dear ImGui 1.91.9b. For an offline build, point `-DepsCache` (or `$env:LORA_DEPS_CACHE`) at a directory that already contains `glfw-src\` and `imgui-src\`:
 
 ```powershell
+.\build.ps1 -Msys2Root C:\msys64 -DepsCache C:\deps
+```
+
+The same steps by hand:
+
+```powershell
+$env:PATH = "<msys2>\ucrt64\bin;<msys2>\usr\bin;$env:PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  -DLORA_GLFW_SOURCE_DIR=D:\path\to\glfw-src `
-  -DLORA_IMGUI_SOURCE_DIR=D:\path\to\imgui-src
+  -DLORA_GLFW_SOURCE_DIR=<deps>\glfw-src `
+  -DLORA_IMGUI_SOURCE_DIR=<deps>\imgui-src
 cmake --build build --parallel
 ```
 

@@ -1,12 +1,14 @@
 # CMake and generated binaries
 /build/
-/release/
 /build-*/
+/release/
+/dist-*/
 /build - */
 
 # Decoder runs and sample artifacts
 /baseline-perf/
 /test-*/
+/tmp/
 /output/
 /decoded/
 /decoded-*/
@@ -15,6 +17,10 @@
 *.wav
 *.7z
 imgui.ini
+
+# Licensing material: never commit the protection project or an issued serial
+*.vmp
+license.key
 
 # Editor and OS state
 .vs/
