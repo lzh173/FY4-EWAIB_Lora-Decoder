@@ -29,4 +29,8 @@ Optimized 20 s scan: 89 packets; timestamps and payload hashes exactly match the
 Optimized ZIQ regression: FFTW and built-in FFT builds both recovered 2 packets with identical payload hashes.
 Parallel candidate decode: `--decode-threads 1` versus automatic (`0`) on the 5-second dense sample produced 21 packets with zero timestamp/payload hash mismatches; measured 16.94 s versus 4.87 s.
 Grid PNG output: business replay produced 3 valid PNG companions: hmF2_GLB 73x71, hmF2_CHN 71x61, TEC_CHN 71x61. PNG bytes were independently decoded as valid images; raw products remained unchanged. Total late-path output count is 8 files (5 raw + 3 PNG).
+Crash reproduction: pre-fix automatic parallel decode of the complete 822,507,008-byte 23:56:40 recording failed after 370.11 s with Windows access violation 0xC0000005.
+Crash fix: serialized FFTW plan creation/destruction and added a worker exit barrier so no thread destroys thread-local FFTW plans while peers are still executing FFTW. Automatic mode also completed ten consecutive 5-second runs with 21 packets each.
+Full-file stability: static serial mode completed 411,253,504 IQ samples / 879 packets in 1520.03 s; 4-thread mode completed in 517.51 s; fixed automatic mode completed in 495.48 s. All 879 packet timestamps, ordering and payload SHA-256 values matched exactly across modes (0 mismatches).
+Static UCRT64 build: PASS; `build-static/lora_baseband.exe` imports Windows system/UCRT API-set DLLs only, not MinGW runtime, zstd, or FFTW DLLs. Static GUI stayed alive after 3 seconds.
 Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.

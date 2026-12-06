@@ -27,6 +27,13 @@ void validate(double fs, const Config& cfg) {
 
 int wrap(int x, int mod) { x %= mod; return x < 0 ? x + mod : x; }
 
+#ifdef LORA_HAS_FFTW
+// FFTW's planner state is global. Plan creation and destruction must not overlap.
+std::mutex& fftw_planner_mutex() {
+    static auto* mutex = new std::mutex;
+    return *mutex;
+}
+#endif
 // Reuse FFTW plans per worker thread; fallback keeps offline/minimal builds working.
 void fft(std::vector<cf>& a) {
 #ifdef LORA_HAS_FFTW
@@ -40,15 +47,19 @@ void fft(std::vector<cf>& a) {
                 fftwf_free(buffer);
             }
         }
-        ~Plan() { if(handle) fftwf_destroy_plan(handle); }
+        ~Plan() {
+            if (handle) {
+                std::lock_guard<std::mutex> guard(fftw_planner_mutex());
+                fftwf_destroy_plan(handle);
+            }
+        }
     };
     thread_local std::vector<std::unique_ptr<Plan>> plans;
     const auto size=static_cast<int>(a.size());
     auto plan=std::find_if(plans.begin(),plans.end(),[&](const auto& entry){return entry->size==size;});
     if(plan==plans.end()) {
-        // FFTW planning is not thread-safe; execution below is.
-        static std::mutex planner;
-        std::lock_guard<std::mutex> guard(planner);
+        // Execution is thread-safe for independent plans; planning is serialized.
+        std::lock_guard<std::mutex> guard(fftw_planner_mutex());
         plans.push_back(std::make_unique<Plan>(size));
         plan=std::prev(plans.end());
     }

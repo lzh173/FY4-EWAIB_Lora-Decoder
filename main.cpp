@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -133,6 +134,10 @@ std::vector<std::vector<lora::Packet>> decode_candidates_parallel(
     std::atomic<std::size_t> next{0};
     std::exception_ptr failure;
     std::mutex failure_mutex;
+    std::mutex exit_mutex;
+    std::condition_variable exit_cv;
+    unsigned finished_workers = 0;
+    bool release_workers = false;
     std::vector<std::thread> pool;
     pool.reserve(workers);
     try {
@@ -150,13 +155,28 @@ std::vector<std::vector<lora::Packet>> decode_candidates_parallel(
                     if (!failure) failure = std::current_exception();
                     stop = true;
                 }
+                std::unique_lock<std::mutex> exit_lock(exit_mutex);
+                ++finished_workers;
+                exit_cv.notify_all();
+                exit_cv.wait(exit_lock,[&] { return release_workers; });
             });
         }
     } catch (...) {
         stop = true;
+        {
+            std::lock_guard<std::mutex> lock(exit_mutex);
+            release_workers = true;
+        }
+        exit_cv.notify_all();
         for (auto& thread : pool) if (thread.joinable()) thread.join();
         throw;
     }
+    {
+        std::unique_lock<std::mutex> lock(exit_mutex);
+        exit_cv.wait(lock,[&] { return finished_workers == workers; });
+        release_workers = true;
+    }
+    exit_cv.notify_all();
     for (auto& thread : pool) thread.join();
     if (failure) std::rethrow_exception(failure);
     return slots;
