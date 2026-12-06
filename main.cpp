@@ -102,7 +102,7 @@ bool export_packets(const std::vector<Result>& packets,const fs::path& directory
     if(packets.empty()) { error="没有可导出的 CRC 有效包"; return false; }
     std::ofstream csv(directory/"packets.csv",std::ios::binary|std::ios::trunc);
     if(!csv) { error="无法写入 packets.csv，请检查目录权限"; return false; }
-    csv << "time_s,payload_bytes,crc_hex,rate,ldro,inverted,filename\r\n";
+    csv << "time_s,payload_bytes,crc_hex,snr_db,rate,ldro,inverted,filename\r\n";
     for(std::size_t i=0;i<packets.size();++i) {
         if(only>=0 && static_cast<int>(i)!=only) continue;
         const auto& r=packets[i]; const auto name=filename(r,i);
@@ -111,8 +111,9 @@ bool export_packets(const std::vector<Result>& packets,const fs::path& directory
         file.write(reinterpret_cast<const char*>(r.packet.payload.data()),static_cast<std::streamsize>(r.packet.payload.size()));
         if(!file) { error="Write failed: " + name; return false; }
         csv << std::fixed << std::setprecision(6) << r.time << ',' << r.packet.payload.size()
-            << ',' << std::hex << r.packet.payload_crc << std::dec << ',' << r.packet.coding_rate
-            << ',' << int(r.packet.ldro) << ',' << int(r.packet.inverted) << ',' << name << "\r\n";
+            << ',' << std::hex << r.packet.payload_crc << std::dec << ',' << std::fixed << std::setprecision(2)
+            << r.packet.snr_db << ',' << r.packet.coding_rate << ',' << int(r.packet.ldro)
+            << ',' << int(r.packet.inverted) << ',' << name << "\r\n";
     }
     if(!csv) { error="写入 packets.csv 失败"; return false; }
     error.clear();
@@ -498,12 +499,13 @@ void gui(int argc,char** argv) {
          ImGui::BeginChild("packet_workspace",ImVec2(0,0),false);
          ImGui::Text("数据包  %zu",packets.size());
         const float table_height=std::max(120.f,ImGui::GetContentRegionAvail().y-228.f);
-        if(ImGui::BeginTable("packets",6,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollY|ImGuiTableFlags_Resizable,ImVec2(-1,table_height))) {
+        if(ImGui::BeginTable("packets",7,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollY|ImGuiTableFlags_Resizable,ImVec2(-1,table_height))) {
             ImGui::TableSetupColumn("时间 / 秒",ImGuiTableColumnFlags_WidthFixed,115.f);
             ImGui::TableSetupColumn("字节",ImGuiTableColumnFlags_WidthFixed,70.f);
             ImGui::TableSetupColumn("编码率",ImGuiTableColumnFlags_WidthFixed,80.f);
             ImGui::TableSetupColumn("LDRO",ImGuiTableColumnFlags_WidthFixed,65.f);
             ImGui::TableSetupColumn("CRC",ImGuiTableColumnFlags_WidthFixed,82.f);
+            ImGui::TableSetupColumn("SNR",ImGuiTableColumnFlags_WidthFixed,68.f);
             ImGui::TableSetupColumn("ASCII 预览");ImGui::TableHeadersRow();
             ImGuiListClipper clipper;clipper.Begin(static_cast<int>(packets.size()));
             while(clipper.Step())for(int i=clipper.DisplayStart;i<clipper.DisplayEnd;++i) {
@@ -514,14 +516,15 @@ void gui(int argc,char** argv) {
                 ImGui::TableSetColumnIndex(2);ImGui::Text("4/%d",4+r.packet.coding_rate);
                 ImGui::TableSetColumnIndex(3);ImGui::TextUnformatted(r.packet.ldro?"开启":"关闭");
                 ImGui::TableSetColumnIndex(4);ImGui::Text("%04X",r.packet.payload_crc);
-                ImGui::TableSetColumnIndex(5);ImGui::TextUnformatted(ascii(r.packet.payload,38).c_str());
+                ImGui::TableSetColumnIndex(5);ImGui::Text("%.1f dB",r.packet.snr_db);
+                ImGui::TableSetColumnIndex(6);ImGui::TextUnformatted(ascii(r.packet.payload,38).c_str());
             }
             ImGui::EndTable();
         }
         ImGui::Separator();
         if(selected>=0 && selected<static_cast<int>(packets.size())) {
-            const auto& r=packets[selected];ImGui::Text("选中包  %.3f 秒  |  IQ %s  |  %zu 字节",r.time,
-                    r.packet.inverted?"反相":"原始",r.packet.payload.size());
+            const auto& r=packets[selected];ImGui::Text("选中包  %.3f 秒  |  IQ %s  |  %zu 字节  |  SNR %.1f dB",r.time,
+                    r.packet.inverted?"反相":"原始",r.packet.payload.size(),r.packet.snr_db);
             auto preview=hex(r.packet.payload,160);
             ImGui::BeginChild("payload",ImVec2(-1,70),ImGuiChildFlags_Borders);
             ImGui::TextWrapped("%s",preview.c_str());ImGui::EndChild();

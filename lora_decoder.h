@@ -33,6 +33,7 @@ struct Packet {
     int preamble_bin = 0;
     int coding_rate = 0;               // 1..4 denotes 4/5..4/8.
     std::uint16_t payload_crc = 0;
+    double snr_db = 0.0;                  // Preamble peak-to-noise estimate.
     bool inverted = false;
     bool ldro = false;
 };

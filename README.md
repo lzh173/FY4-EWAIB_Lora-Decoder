@@ -94,4 +94,6 @@ Regression on `2026-12-05_13-40-36_2048000SPS_1697000000Hz.cs8`: replaying all 5
 
 The product code precedes the `NCSW` source marker and is variable length. Grid-product timestamps are six-byte packed BCD; daily_Index uses a five-byte BCD timestamp. Grid sample units and geographic dimensions remain unverified against a product specification, so raw 8-bit samples are preserved without rescaling.
 
+The debug build is available on Windows with `debug-build.ps1`; it produces `build\lora_baseband-debug.exe` and `build\lora_baseband-debug.exe.debug`. The executable retains DWARF symbols and the `.debug` file is an optional external symbol copy for GDB/MinGW tooling; MSYS2 GCC does not emit Microsoft PDB files.
+
 This folder is an independent Git repository. The `.gitignore` excludes build/release output, decoder exports and IQ captures; it does not affect the GGAK reference repository or GNU Radio.

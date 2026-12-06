@@ -8,6 +8,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #ifdef LORA_HAS_FFTW
 #include <fftw3.h>
 #endif
@@ -313,19 +314,27 @@ struct Fine {
         : y(samples), ref(chirp), work(fft_size), n(static_cast<int>(chirp.size())),
           bin_count(fft_size / 2 - 2) {}
     int peak(double pos) {
+        return peak_with_snr(pos).first;
+    }
+    std::pair<int, double> peak_with_snr(double pos) {
         auto rounded = static_cast<std::int64_t>(std::llround(pos));
-        if (rounded < 0 || static_cast<std::uint64_t>(rounded) + n > y.size()) return -1;
+        if (rounded < 0 || static_cast<std::uint64_t>(rounded) + n > y.size()) return {-1, 0.0};
         std::fill(work.begin(), work.end(), cf(0, 0));
         for (int i = 0; i < n; ++i) work[i] = y[rounded + i] * ref[i];
         fft(work);
         float best = -1;
+        double best_power = 0.0, noise_sum = 0.0;
         int bin = 0;
         const int size = static_cast<int>(work.size());
         for (int k = 0; k < bin_count; ++k) {
-            float value = std::abs(work[k]) + std::abs(work[size - bin_count + k]);
-            if (value > best) { best = value; bin = k; }
+            const float value = std::abs(work[k]) + std::abs(work[size - bin_count + k]);
+            const double power = std::norm(work[k]) + std::norm(work[size - bin_count + k]);
+            noise_sum += power;
+            if (value > best) { best = value; best_power = power; bin = k; }
         }
-        return bin;
+        const double noise = (noise_sum - best_power) / std::max(1, bin_count - 1);
+        const double snr_db = 10.0 * std::log10((best_power + 1e-20) / (noise + 1e-20));
+        return {bin, snr_db};
     }
 };
 
@@ -388,10 +397,15 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
             const double offset = step * .25;
             double p0 = around + offset * n;
             std::array<int, 8> pre{};
+            double preamble_snr_sum = 0.0;
+            int preamble_snr_count = 0;
             bool complete = true;
             for (int i = 0; i < 8; ++i) {
-                pre[i] = fine.peak(p0 + i * n);
+                const auto peak = fine.peak_with_snr(p0 + i * n);
+                pre[i] = peak.first;
                 if (pre[i] < 0) { complete = false; break; }
+                preamble_snr_sum += peak.second;
+                ++preamble_snr_count;
             }
             if (!complete) continue;
             std::array<int, 6> sorted{};
@@ -477,7 +491,9 @@ std::vector<Packet> decode_window(const std::vector<cf>& iq, double fs,
                             static_cast<std::int64_t>(first) +
                             std::llround(p0 * fs / (2 * cfg.bandwidth_hz))));
                         packets.push_back({std::move(payload), precise, offset, header_pos,
-                                           cfo_hz, cfo, cr, received, c.inverted, ldro});
+                                           cfo_hz, cfo, cr, received,
+                                           preamble_snr_count ? preamble_snr_sum / preamble_snr_count : 0.0,
+                                           c.inverted, ldro});
                         accepted = true;
                         break;
                     }
