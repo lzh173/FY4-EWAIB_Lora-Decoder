@@ -27,4 +27,6 @@ Business GUI: PASS build and startup; right panel shows file list, size, recepti
 Performance cache/reuse pass, dense 2026-12-05 first 5 s: baseline 23.29/22.31 s; optimized 18.74/18.92/19.10 s (about 17.0% average improvement); same 21 packet CSV, timestamps and payload SHA-256 values.
 Optimized 20 s scan: 89 packets; timestamps and payload hashes exactly match the first 89 full-capture entries; next packet straddles the time cutoff.
 Optimized ZIQ regression: FFTW and built-in FFT builds both recovered 2 packets with identical payload hashes.
+Parallel candidate decode: `--decode-threads 1` versus automatic (`0`) on the 5-second dense sample produced 21 packets with zero timestamp/payload hash mismatches; measured 16.94 s versus 4.87 s.
+Grid PNG output: business replay produced 3 valid PNG companions: hmF2_GLB 73x71, hmF2_CHN 71x61, TEC_CHN 71x61. PNG bytes were independently decoded as valid images; raw products remained unchanged. Total late-path output count is 8 files (5 raw + 3 PNG).
 Validation scope: CRC-positive on SF9/BW500000 and SF9/BW812500 only; SF7-SF12 controls and other BW not independently verified with known-good packets.

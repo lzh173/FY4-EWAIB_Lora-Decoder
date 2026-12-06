@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -62,6 +63,7 @@ struct Settings {
     int ldro = 3;
     double cfo = 0;
     double max_seconds = 0;
+    int decode_threads = 0; // 0 = automatic, 1 = deterministic serial mode
 };
 const char* formats[] = {"自动识别", "CS8", "ZIQ", "WAV 16-bit IQ"};
 const char* polarities[] = {"原始 IQ", "Q 反相", "两者都试"};
@@ -115,8 +117,52 @@ bool export_packets(const std::vector<Result>& packets,const fs::path& directory
     error.clear();
     return true;
 }
+std::vector<std::vector<lora::Packet>> decode_candidates_parallel(
+    const std::vector<std::complex<float>>& data, double fsample, const lora::Config& config,
+    const std::vector<lora::Candidate>& candidates, int requested_threads, std::atomic<bool>& stop) {
+    std::vector<std::vector<lora::Packet>> slots(candidates.size());
+    if (candidates.empty()) return slots;
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned wanted = requested_threads <= 0 ? cores : std::min<unsigned>(cores, static_cast<unsigned>(requested_threads));
+    const unsigned workers = std::max(1u, std::min<unsigned>(wanted, static_cast<unsigned>(candidates.size())));
+    if (workers == 1) {
+        for (std::size_t i = 0; i < candidates.size() && !stop; ++i)
+            slots[i] = lora::decode_window(data, fsample, config, &candidates[i]);
+        return slots;
+    }
+    std::atomic<std::size_t> next{0};
+    std::exception_ptr failure;
+    std::mutex failure_mutex;
+    std::vector<std::thread> pool;
+    pool.reserve(workers);
+    try {
+        for (unsigned worker = 0; worker < workers; ++worker) {
+            pool.emplace_back([&] {
+                try {
+                    for (;;) {
+                        if (stop) break;
+                        const auto index = next.fetch_add(1);
+                        if (index >= candidates.size()) break;
+                        slots[index] = lora::decode_window(data, fsample, config, &candidates[index]);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(failure_mutex);
+                    if (!failure) failure = std::current_exception();
+                    stop = true;
+                }
+            });
+        }
+    } catch (...) {
+        stop = true;
+        for (auto& thread : pool) if (thread.joinable()) thread.join();
+        throw;
+    }
+    for (auto& thread : pool) thread.join();
+    if (failure) std::rethrow_exception(failure);
+    return slots;
+}
 void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs8_rate,
-          lora::Config config,double max_seconds) {
+          lora::Config config,double max_seconds,int decode_threads) {
     try {
     lora::iq::Reader reader;
     std::string error;
@@ -181,14 +227,15 @@ void scan(State& state,std::string path,lora::iq::Format format,std::uint64_t cs
         const std::size_t lookahead=static_cast<std::size_t>(std::ceil(24*symbol_s*fsample));
         const std::size_t scan_samples=eof ? data.size() : std::min(data.size(),range+lookahead);
         auto found=lora::detect_candidates(data,fsample,config,scan_samples);
-        for(const auto& candidate:found) {
+        const std::size_t header_samples=static_cast<std::size_t>(std::ceil(16*symbol_s*fsample));
+        found.erase(std::remove_if(found.begin(),found.end(),[&](const lora::Candidate& candidate) {
+            return candidate.sample_offset>=range || data.size()-candidate.sample_offset<header_samples;
+        }),found.end());
+        candidate_count+=found.size();
+        // Candidate decoding is independent. Results are merged in original candidate order.
+        auto decoded=decode_candidates_parallel(data,fsample,config,found,decode_threads,state.stop);
+        for(auto& packets:decoded) {
             if(state.stop) break;
-            const std::size_t header_samples=static_cast<std::size_t>(std::ceil(16*symbol_s*fsample));
-            if(candidate.sample_offset >= range ||
-               data.size()-candidate.sample_offset < header_samples) continue;
-            ++candidate_count;
-            // Candidate offsets and returned packet offsets are relative to the same window.
-            auto packets=lora::decode_window(data,fsample,config,&candidate);
             for(auto& packet:packets) {
                 double time=static_cast<double>(start+packet.sample_offset)/fsample;
                 const bool duplicate=std::any_of(results.begin(),results.end(),[&](const Result& previous) {
@@ -230,7 +277,7 @@ void start(State& state,const Settings& settings) {
     config.ldro_mode=static_cast<lora::LdroMode>(settings.ldro);
     state.worker=std::thread(scan,std::ref(state),std::string(settings.path),
           static_cast<lora::iq::Format>(settings.format),static_cast<std::uint64_t>(settings.sample_rate),
-          config,settings.max_seconds);
+          config,settings.max_seconds,settings.decode_threads);
 }
 #ifdef _WIN32
 bool browse(char* path,std::size_t capacity) {
@@ -266,7 +313,7 @@ int cli(int argc,char** argv) {
     for(int i=1;i<argc;++i) {
         std::string key=argv[i];
         if(key=="--help") {
-            std::cout << "lora_baseband --input FILE --rate SPS --bw HZ --sf 9 --output DIR [--format auto|cs8|ziq|wav] [--iq normal|invert|both] [--ldro auto|on|off|both] [--seconds N]\n";
+            std::cout << "lora_baseband --input FILE --rate SPS --bw HZ --sf 9 --output DIR [--format auto|cs8|ziq|wav] [--iq normal|invert|both] [--ldro auto|on|off|both] [--seconds N] [--decode-threads N]\n";
             return 0;
         }
         if(i+1>=argc) { std::cerr << "Missing value: " << key << '\n'; return 2; }
@@ -278,6 +325,7 @@ int cli(int argc,char** argv) {
             else if(key=="--sf") settings.sf=std::stoi(val);
             else if(key=="--output") output=val;
             else if(key=="--seconds") settings.max_seconds=std::stod(val);
+            else if(key=="--decode-threads") settings.decode_threads=std::stoi(val);
             else if(key=="--format") { if(val=="auto")settings.format=0; else if(val=="cs8")settings.format=1; else if(val=="ziq")settings.format=2; else if(val=="wav")settings.format=3; else throw std::invalid_argument("format"); }
             else if(key=="--iq") { if(val=="normal")settings.polarity=0; else if(val=="invert")settings.polarity=1; else if(val=="both")settings.polarity=2; else throw std::invalid_argument("iq"); }
             else if(key=="--ldro") { if(val=="auto")settings.ldro=0; else if(val=="on")settings.ldro=1; else if(val=="off")settings.ldro=2; else if(val=="both")settings.ldro=3; else throw std::invalid_argument("ldro"); }
@@ -289,7 +337,7 @@ int cli(int argc,char** argv) {
     if(!settings.path[0] || output.empty() || settings.sf<7 || settings.sf>12 ||
        (raw_cs8 && (!rate_given || settings.sample_rate<=0)) ||
        !std::isfinite(settings.bw) || settings.bw<=0 ||
-       !std::isfinite(settings.cfo) || !std::isfinite(settings.max_seconds) || settings.max_seconds<0) {
+       !std::isfinite(settings.cfo) || !std::isfinite(settings.max_seconds) || settings.max_seconds<0 || settings.decode_threads<0 || settings.decode_threads>256) {
         std::cerr << "Input, output, SF7..12, bandwidth and explicit --rate for raw CS8 required; use --help\n";return 2;
     }
     if(raw_cs8 && settings.bw>settings.sample_rate) {
@@ -345,6 +393,9 @@ void gui(int argc,char** argv) {
     std::vector<lora::CompletedFile> business_files;
     int selected_business=-1;
     char business_path[2048] = {};
+    GLuint business_texture=0;
+    std::uint32_t business_texture_id=0;
+    auto release_business_texture=[&]() { if(business_texture) { glDeleteTextures(1,&business_texture); business_texture=0; } business_texture_id=0; };
     auto default_export=[&]() {
         if(!settings.path[0]) return;
         try {
@@ -383,6 +434,7 @@ void gui(int argc,char** argv) {
         begin_field(1,"LDRO");ImGui::Combo("##ldro",&settings.ldro,ldro_modes,4);ImGui::EndGroup();
         begin_field(2,"频偏 Hz");ImGui::InputDouble("##cfo",&settings.cfo,0,0,"%.1f");ImGui::EndGroup();
         begin_field(3,"时长上限 s");ImGui::InputDouble("##seconds",&settings.max_seconds,0,0,"%.1f");ImGui::EndGroup();
+        ImGui::TextUnformatted("精解码线程（0=自动）");ImGui::SameLine();ImGui::SetNextItemWidth(110);ImGui::InputInt("##decode_threads",&settings.decode_threads,0);
         bool running;std::string status,error;std::uint64_t processed,total,candidates;double rate;
         {std::lock_guard<std::mutex> lock(state.mutex);
          running=state.running;status=state.status;error=state.error;processed=state.samples_read;
@@ -395,7 +447,7 @@ void gui(int argc,char** argv) {
             if(ImGui::Button("开始解码",ImVec2(118,34))) {
                 if(!settings.path[0] || settings.sample_rate<1 || settings.sf<7 || settings.sf>12 ||
                    !std::isfinite(settings.bw) || settings.bw<=0 ||
-                   !std::isfinite(settings.cfo) || !std::isfinite(settings.max_seconds) || settings.max_seconds<0 ||
+                   !std::isfinite(settings.cfo) || !std::isfinite(settings.max_seconds) || settings.max_seconds<0 || settings.decode_threads<0 || settings.decode_threads>256 ||
                    ((settings.format==1 || (settings.format==0 && fs::path(settings.path).extension()==".cs8")) &&
                     settings.bw>settings.sample_rate))
                     ui_error="请检查文件、采样率、带宽、SF 7..12、频偏和时长";
@@ -417,7 +469,7 @@ void gui(int argc,char** argv) {
         business_files=state.business.files();
          const auto applied_business_path=state.business.output_directory();
          const bool business_persisted=!applied_business_path.empty();
-         if(selected_business>=static_cast<int>(business_files.size())) selected_business=-1;
+         if(selected_business>=static_cast<int>(business_files.size())) { selected_business=-1; release_business_texture(); }
          ImGui::Separator();
          if(ImGui::BeginTable("workspace_split",2,ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_Resizable,ImVec2(-1,-1))) {
          ImGui::TableSetupColumn("packet_pane",ImGuiTableColumnFlags_WidthStretch,1.7f);
@@ -502,13 +554,15 @@ void gui(int argc,char** argv) {
          if(ImGui::SmallButton("应用路径")) {
               try { state.business.set_output_directory(business_path[0]?fs::absolute(fs::u8path(business_path)):fs::path{}); ui_notice=business_path[0]?"业务文件目录已应用":"业务文件改为仅内存"; } catch(const std::exception& ex) {ui_error=ex.what();}
           }
-          const float business_height=std::max(120.f,ImGui::GetContentRegionAvail().y-150.f);
+          const bool selected_has_preview=selected_business>=0 && selected_business<static_cast<int>(business_files.size()) && business_files[selected_business].preview.has_value();
+          const float detail_space=selected_has_preview?330.f:150.f;
+          const float business_height=std::max(100.f,ImGui::GetContentRegionAvail().y-detail_space);
          if(ImGui::BeginTable("business_files",4,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_ScrollY|ImGuiTableFlags_Resizable,ImVec2(-1,business_height))) {
              ImGui::TableSetupColumn("文件名");ImGui::TableSetupColumn("字节",ImGuiTableColumnFlags_WidthFixed,54.f);ImGui::TableSetupColumn("次数",ImGuiTableColumnFlags_WidthFixed,45.f);ImGui::TableSetupColumn("状态",ImGuiTableColumnFlags_WidthFixed,54.f);ImGui::TableHeadersRow();
              ImGuiListClipper business_clipper;business_clipper.Begin(static_cast<int>(business_files.size()));
              while(business_clipper.Step()) for(int i=business_clipper.DisplayStart;i<business_clipper.DisplayEnd;++i) {
                  const auto& f=business_files[i];ImGui::TableNextRow();ImGui::TableSetColumnIndex(0);
-                 const std::string label=f.name+"##business_file_"+std::to_string(i);if(ImGui::Selectable(label.c_str(),selected_business==i,ImGuiSelectableFlags_SpanAllColumns)) selected_business=i;
+                 const std::string label=f.name+"##business_file_"+std::to_string(i);if(ImGui::Selectable(label.c_str(),selected_business==i,ImGuiSelectableFlags_SpanAllColumns)) { selected_business=i; release_business_texture(); }
                  ImGui::TableSetColumnIndex(1);ImGui::Text("%zu",f.data.size());ImGui::TableSetColumnIndex(2);ImGui::Text("%llu",static_cast<unsigned long long>(f.receptions));ImGui::TableSetColumnIndex(3);ImGui::TextUnformatted(f.crc_valid?"CRC OK":"异常");
              }
              ImGui::EndTable();
@@ -516,7 +570,18 @@ void gui(int argc,char** argv) {
          if(selected_business>=0 && selected_business<static_cast<int>(business_files.size())) {
              const auto& f=business_files[selected_business];ImGui::TextWrapped("%s",f.name.c_str());ImGui::Text("ID %08X | %u 段 | %.3f—%.3f 秒",f.id,unsigned(f.segment_count),f.first_time,f.last_time);
              if(f.product) ImGui::Text("产品 %s | 来源 %s | 时间 %s",f.product->product.c_str(),f.product->source.c_str(),f.product->timestamp_bcd.c_str());
-             ImGui::BeginChild("business_preview",ImVec2(-1,68),ImGuiChildFlags_Borders);ImGui::TextWrapped("ASCII: %s\nHEX: %s",ascii(f.data,100).c_str(),hex(f.data,64).c_str());ImGui::EndChild();
+             if(f.preview) {
+                  ImGui::Text("推断栅格 %u × %u | 原始值 %u—%u | 相对伪彩色",unsigned(f.preview->width),unsigned(f.preview->height),unsigned(f.preview->minimum),unsigned(f.preview->maximum));
+                  if(business_texture_id!=f.id) {
+                      release_business_texture();glGenTextures(1,&business_texture);glBindTexture(GL_TEXTURE_2D,business_texture);
+                      glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+                      glPixelStorei(GL_UNPACK_ALIGNMENT,1);glTexImage2D(GL_TEXTURE_2D,0,GL_RGB,f.preview->width,f.preview->height,0,GL_RGB,GL_UNSIGNED_BYTE,f.preview->rgb.data());
+                      business_texture_id=f.id;
+                  }
+                  const float scale=std::min(ImGui::GetContentRegionAvail().x/f.preview->width,190.f/f.preview->height);
+                  ImGui::Image(static_cast<ImTextureID>(business_texture),ImVec2(f.preview->width*scale,f.preview->height*scale));
+              } else release_business_texture();
+              ImGui::BeginChild("business_preview",ImVec2(-1,68),ImGuiChildFlags_Borders);ImGui::TextWrapped("ASCII: %s\nHEX: %s",ascii(f.data,100).c_str(),hex(f.data,64).c_str());ImGui::EndChild();
          } else ImGui::TextDisabled("选择文件查看产品头、时间和内容预览");
          ImGui::EndChild();ImGui::EndTable();
           }
@@ -527,6 +592,7 @@ void gui(int argc,char** argv) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());glfwSwapBuffers(window);
     }
     state.stop=true;if(state.worker.joinable())state.worker.join();
+    release_business_texture();
     ImGui_ImplOpenGL3_Shutdown();ImGui_ImplGlfw_Shutdown();ImGui::DestroyContext();
     glfwDestroyWindow(window);glfwTerminate();
 }

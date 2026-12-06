@@ -16,6 +16,14 @@ struct ProductMetadata {
     std::string timestamp_bcd;
 };
 
+struct GridPreview {
+    std::uint16_t width = 0;
+    std::uint16_t height = 0;
+    std::uint8_t minimum = 0;
+    std::uint8_t maximum = 0;
+    std::vector<std::uint8_t> rgb;
+};
+
 struct CompletedFile {
     std::string name;
     std::vector<std::uint8_t> data;
@@ -28,6 +36,7 @@ struct CompletedFile {
     bool crc_valid = false;
     std::string status;
     std::optional<ProductMetadata> product;
+    std::optional<GridPreview> preview;
 };
 
 class Assembler {
@@ -62,7 +71,8 @@ private:
 
     void add_diagnostic_locked(const std::string& note);
     void complete_locked(std::size_t index, double time);
-    void write_file_locked(const CompletedFile& file);
+    std::filesystem::path write_file_locked(const CompletedFile& file);
+    void write_preview_locked(const CompletedFile& file, const std::filesystem::path& raw_path);
 };
 
 } // namespace lora

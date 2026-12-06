@@ -24,14 +24,87 @@ std::uint32_t be32(const std::vector<std::uint8_t>& p, std::size_t i) {
            (static_cast<std::uint32_t>(p[i + 1]) << 16) |
            (static_cast<std::uint32_t>(p[i + 2]) << 8) | p[i + 3];
 }
-std::uint32_t ieee_crc32(const std::vector<std::uint8_t>& bytes) {
+std::uint32_t crc32_bytes(const std::uint8_t* bytes, std::size_t length) {
     std::uint32_t crc = 0xffffffffu;
-    for (const auto byte : bytes) {
-        crc ^= byte;
+    for (std::size_t i = 0; i < length; ++i) {
+        crc ^= bytes[i];
         for (int bit = 0; bit < 8; ++bit)
             crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
     }
     return crc ^ 0xffffffffu;
+}
+std::uint32_t ieee_crc32(const std::vector<std::uint8_t>& bytes) {
+    return crc32_bytes(bytes.data(), bytes.size());
+}
+void append_be32(std::vector<std::uint8_t>& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>(value >> 24));
+    out.push_back(static_cast<std::uint8_t>(value >> 16));
+    out.push_back(static_cast<std::uint8_t>(value >> 8));
+    out.push_back(static_cast<std::uint8_t>(value));
+}
+std::uint32_t adler32_bytes(const std::vector<std::uint8_t>& bytes) {
+    std::uint32_t a = 1, b = 0;
+    for (const auto value : bytes) { a = (a + value) % 65521u; b = (b + a) % 65521u; }
+    return (b << 16) | a;
+}
+void png_chunk(std::vector<std::uint8_t>& png, const char name[4], const std::vector<std::uint8_t>& data) {
+    append_be32(png, static_cast<std::uint32_t>(data.size()));
+    const auto start = png.size();
+    png.insert(png.end(), name, name + 4);
+    png.insert(png.end(), data.begin(), data.end());
+    append_be32(png, crc32_bytes(png.data() + start, png.size() - start));
+}
+std::vector<std::uint8_t> encode_png(const GridPreview& preview) {
+    if (!preview.width || !preview.height || preview.rgb.size() !=
+        static_cast<std::size_t>(preview.width) * preview.height * 3) return {};
+    std::vector<std::uint8_t> raw;
+    raw.reserve((static_cast<std::size_t>(preview.width) * 3 + 1) * preview.height);
+    for (std::size_t y = 0; y < preview.height; ++y) {
+        raw.push_back(0);
+        const auto first = y * preview.width * 3;
+        raw.insert(raw.end(), preview.rgb.begin() + static_cast<std::ptrdiff_t>(first),
+                   preview.rgb.begin() + static_cast<std::ptrdiff_t>(first + preview.width * 3));
+    }
+    std::vector<std::uint8_t> zlib{0x78, 0x01};
+    for (std::size_t pos = 0; pos < raw.size();) {
+        const auto take = static_cast<std::uint16_t>(std::min<std::size_t>(65535, raw.size() - pos));
+        zlib.push_back(static_cast<std::uint8_t>(pos + take == raw.size()));
+        zlib.push_back(static_cast<std::uint8_t>(take)); zlib.push_back(static_cast<std::uint8_t>(take >> 8));
+        const auto inverted = static_cast<std::uint16_t>(~take);
+        zlib.push_back(static_cast<std::uint8_t>(inverted)); zlib.push_back(static_cast<std::uint8_t>(inverted >> 8));
+        zlib.insert(zlib.end(), raw.begin() + static_cast<std::ptrdiff_t>(pos),
+                    raw.begin() + static_cast<std::ptrdiff_t>(pos + take));
+        pos += take;
+    }
+    append_be32(zlib, adler32_bytes(raw));
+    std::vector<std::uint8_t> png{137,80,78,71,13,10,26,10};
+    std::vector<std::uint8_t> ihdr;
+    append_be32(ihdr, preview.width); append_be32(ihdr, preview.height);
+    ihdr.insert(ihdr.end(), {8,2,0,0,0});
+    png_chunk(png, "IHDR", ihdr); png_chunk(png, "IDAT", zlib); png_chunk(png, "IEND", {});
+    return png;
+}
+std::optional<GridPreview> make_preview(const std::vector<std::uint8_t>& data, const ProductMetadata& metadata) {
+    std::size_t header = 0; std::uint16_t width = 0, height = 0;
+    if (metadata.product == "hmF2_GLB") { header = 18; width = 73; height = 71; }
+    else if (metadata.product == "hmF2_CHN") { header = 18; width = 71; height = 61; }
+    else if (metadata.product == "TEC_CHN") { header = 17; width = 71; height = 61; }
+    else return std::nullopt;
+    const auto pixels = static_cast<std::size_t>(width) * height;
+    if (data.size() != header + pixels + 2 || data[data.size()-2] != '=' || data.back() != '=') return std::nullopt;
+    const auto begin = data.begin() + static_cast<std::ptrdiff_t>(header);
+    const auto bounds = std::minmax_element(begin, begin + static_cast<std::ptrdiff_t>(pixels));
+    GridPreview preview; preview.width = width; preview.height = height;
+    preview.minimum = *bounds.first; preview.maximum = *bounds.second; preview.rgb.resize(pixels * 3);
+    const auto span = std::max<int>(1, preview.maximum - preview.minimum);
+    for (std::size_t i = 0; i < pixels; ++i) {
+        const float t = static_cast<float>(data[header + i] - preview.minimum) / span;
+        const auto r = static_cast<std::uint8_t>(255.f * std::clamp(1.5f - std::abs(4.f*t - 3.f), 0.f, 1.f));
+        const auto g = static_cast<std::uint8_t>(255.f * std::clamp(1.5f - std::abs(4.f*t - 2.f), 0.f, 1.f));
+        const auto b = static_cast<std::uint8_t>(255.f * std::clamp(1.5f - std::abs(4.f*t - 1.f), 0.f, 1.f));
+        preview.rgb[i*3] = r; preview.rgb[i*3+1] = g; preview.rgb[i*3+2] = b;
+    }
+    return preview;
 }
 bool sensible_bcd(const std::vector<std::uint8_t>& data, ProductMetadata& out) {
     if (data.size() < 10) return false;
@@ -232,16 +305,19 @@ void Assembler::complete_locked(std::size_t index, double time) {
     if (duplicate != files_.end()) {
         ++duplicate->receptions;
         duplicate->last_time = time;
-        if (!output_directory_.empty()) write_file_locked(*duplicate);
+        if (!output_directory_.empty()) { const auto raw_path = write_file_locked(*duplicate); write_preview_locked(*duplicate, raw_path); }
     } else {
         CompletedFile file;
         file.name = a.name; file.data = std::move(data); file.id = a.file_id;
         file.first_time = a.first_time; file.last_time = time; file.segment_count = a.count;
         file.receptions = 1; file.integrity = true; file.crc_valid = true; file.status = "crc_valid";
         ProductMetadata metadata;
-        if (sensible_bcd(file.data, metadata)) file.product = std::move(metadata);
+        if (sensible_bcd(file.data, metadata)) {
+            file.product = metadata;
+            file.preview = make_preview(file.data, metadata);
+        }
         files_.push_back(std::move(file));
-        if (!output_directory_.empty()) write_file_locked(files_.back());
+        if (!output_directory_.empty()) { const auto raw_path = write_file_locked(files_.back()); write_preview_locked(files_.back(), raw_path); }
     }
     assemblies_.erase(assemblies_.begin() + static_cast<std::ptrdiff_t>(index));
 }
@@ -290,12 +366,34 @@ void Assembler::set_output_directory(const std::filesystem::path& directory) {
         return;
     }
     output_directory_ = directory;
-    for (const auto& file : files_) write_file_locked(file);
+    for (const auto& file : files_) { const auto raw_path = write_file_locked(file); write_preview_locked(file, raw_path); }
 }
-void Assembler::write_file_locked(const CompletedFile& file) {
+void Assembler::write_preview_locked(const CompletedFile& file, const std::filesystem::path& raw_path) {
+    if (!file.preview || raw_path.empty()) return;
+    const auto png = encode_png(*file.preview);
+    if (png.empty()) return;
+    auto path = raw_path; path.replace_extension(".png");
+    const auto matches = [&](const std::filesystem::path& candidate) {
+        std::ifstream existing(candidate, std::ios::binary);
+        if (!existing) return false;
+        return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(existing)), {}) == png;
+    };
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec) && !ec && !matches(path)) {
+        const auto stem = path.stem().string(); unsigned suffix = 1;
+        do { path = path.parent_path() / (stem + "_" + std::to_string(suffix++) + ".png"); }
+        while (std::filesystem::exists(path, ec) && !ec && !matches(path));
+    }
+    if (std::filesystem::exists(path, ec) && !ec && matches(path)) return;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) { add_diagnostic_locked("Unable to write preview: " + path.string()); return; }
+    out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    if (!out) add_diagnostic_locked("Failed while writing preview: " + path.string());
+}
+std::filesystem::path Assembler::write_file_locked(const CompletedFile& file) {
     std::error_code ec;
     std::filesystem::create_directories(output_directory_, ec);
-    if (ec) { add_diagnostic_locked("Unable to create output directory: " + ec.message()); return; }
+    if (ec) { add_diagnostic_locked("Unable to create output directory: " + ec.message()); return {}; }
     const auto base = sanitize_filename(file.name);
     const auto original = output_directory_ / base;
     auto path = original;
@@ -316,11 +414,12 @@ void Assembler::write_file_locked(const CompletedFile& file) {
             path = output_directory_ / (tagged + "_" + std::to_string(suffix++) + ext.string());
         }
     }
-    if (std::filesystem::exists(path, ec) && !ec && matches_contents(path)) return;
+    if (std::filesystem::exists(path, ec) && !ec && matches_contents(path)) return path;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) { add_diagnostic_locked("Unable to write output file: " + path.string()); return; }
+    if (!out) { add_diagnostic_locked("Unable to write output file: " + path.string()); return {}; }
     if (!file.data.empty()) out.write(reinterpret_cast<const char*>(file.data.data()), static_cast<std::streamsize>(file.data.size()));
-    if (!out) add_diagnostic_locked("Failed while writing output file: " + path.string());
+    if (!out) { add_diagnostic_locked("Failed while writing output file: " + path.string()); return {}; }
+    return path;
 }
 
 } // namespace lora
