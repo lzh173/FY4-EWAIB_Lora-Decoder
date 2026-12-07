@@ -7,10 +7,10 @@
 | windows-x64 | Windows 2022, MSYS2 UCRT64 GCC | FFTW3f |
 | linux-x64 | Ubuntu 24.04, GCC | FFTW3f |
 | linux-x64-builtin-fft | Ubuntu 24.04, GCC | Built-in |
-| macos-arm64 | macOS 15, Apple Clang, ARM64 | FFTW3f |
-| macos-x64 | macOS 15 Intel, Apple Clang, x86-64 | FFTW3f |
 
-These are native builds, not a universal macOS binary or a cross-compiler setup.
+CI builds Windows and Linux only; macOS jobs and release artifacts are disabled. The optional macOS source-build instructions below are not CI-validated.
+
+These are native builds, not a cross-compiler setup.
 Runner availability depends on GitHub repository/plan support. CI currently checks compilation, the SW business-assembler CTest regression, and CLI `--help`; it does not validate radio recordings or interactive GPU rendering. Real-capture fixtures are not committed.
 
 ## Windows (MSYS2 UCRT64 shell)
@@ -38,7 +38,7 @@ ctest --test-dir build/native --output-on-failure
 
 CI explicitly builds the X11 backend. A desktop session and working OpenGL drivers are needed for GUI use. The CLI does not create a window, but the executable still links the GUI libraries. Binary artifacts are **not** AppImages or fully static portable binaries: use Ubuntu 24.04 or a compatible newer userspace, and install `libzstd1`, `libfftw3-single3`, `libgl1`, and the X11 runtime libraries (including `libx11-6`). Building from source on your target distribution is recommended.
 
-## macOS (Homebrew)
+## Optional macOS source build (no CI/artifacts)
 
 ```sh
 brew install cmake ninja zstd fftw
@@ -48,7 +48,7 @@ ctest --test-dir build/native --output-on-failure
 ./build/native/lora_baseband --help
 ```
 
-Use the Homebrew installation matching the target architecture. The macOS GUI requests an OpenGL 3.2 forward-compatible core context and GLSL 150. Archives contain command-line executables, not `.app` bundles; they are not code-signed/notarized. zstd/FFTW dylibs are **not bundled**: install `brew install zstd fftw` on the target machine with the same architecture and standard Homebrew prefix (`/opt/homebrew` for ARM64, `/usr/local` for Intel). macOS CI binaries target the runner OS; compatibility with older macOS releases is not promised.
+Use the Homebrew installation matching the target architecture. The macOS GUI requests an OpenGL 3.2 forward-compatible core context and GLSL 150. No macOS binaries or `.app` bundles are produced by CI. For a local build, install `brew install zstd fftw` with the same architecture and use the matching Homebrew prefix (`/opt/homebrew` for ARM64, `/usr/local` for Intel). Local builds are not automatically code-signed/notarized.
 
 On Linux/macOS, Windows-native file/folder dialogs are unavailable: type paths into the GUI. Automatic Chinese font loading is currently Windows-only; non-Windows GUI text may lack CJK glyphs. CLI/build support should not be confused with complete desktop integration.
 

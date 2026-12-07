@@ -27,8 +27,6 @@ jobs:
           - {name: windows-x64, os: windows-2022, fftw: 'ON'}
           - {name: linux-x64, os: ubuntu-24.04, fftw: 'ON'}
           - {name: linux-x64-builtin-fft, os: ubuntu-24.04, fftw: 'OFF'}
-          - {name: macos-arm64, os: macos-15, fftw: 'ON'}
-          - {name: macos-x64, os: macos-15-intel, fftw: 'ON'}
     defaults:
       run:
         shell: bash
@@ -61,10 +59,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ libzstd-dev libfftw3-dev xorg-dev libgl1-mesa-dev
 
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install cmake ninja zstd fftw
-
       - name: Configure Windows (no licensing or SDK)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -81,19 +75,14 @@ jobs:
             exit 1
           fi
 
-      - name: Configure Unix
-        if: runner.os != 'Windows'
+      - name: Configure Linux
+        if: runner.os == 'Linux'
         run: |
-          args=()
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            args+=("-DCMAKE_PREFIX_PATH=$(brew --prefix)")
-          else
-            args+=(-DGLFW_BUILD_WAYLAND=OFF -DGLFW_BUILD_X11=ON)
-          fi
           cmake -S . -B build/ci -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
             -DLORA_USE_VMP=OFF -DLORA_REQUIRE_LICENSE=OFF \
-            -DLORA_USE_FFTW=${{ matrix.fftw }} "${args[@]}"
+            -DLORA_USE_FFTW=${{ matrix.fftw }} \
+            -DGLFW_BUILD_WAYLAND=OFF -DGLFW_BUILD_X11=ON
           cmake --build build/ci --parallel 2
           ctest --test-dir build/ci --output-on-failure
           build/ci/lora_baseband --help
