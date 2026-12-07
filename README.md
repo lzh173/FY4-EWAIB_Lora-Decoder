@@ -1,4 +1,8 @@
-# LoRa Baseband Decoder
+# FY4-EWAIB LoRa Decoder
+
+对于风云4 EWAIB的解码器，由于载荷当前处于实验阶段，所以可能会与官方格式不一致或无法使用。
+
+LoRa Baseband Decoder
 
 Standalone Dear ImGui desktop and command-line decoder for recorded LoRa-style CSS baseband. The GGAK project was used only as the ImGui/GLFW build reference; this is a separate project and does not modify GNU Radio.
 
