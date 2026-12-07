@@ -23,6 +23,10 @@ Files are processed in bounded streaming blocks. A complete recording is not loa
 
 The FEC/whitening path reproduces the supplied FY-4A decoder implementation. This is a **custom explicit-header + payload-CRC profile**, not a universal implementation of every LoRa PHY profile. Implicit-header packets, packets without a transmitted payload CRC, and alternate header/whitening/CRC conventions are not decoded. SF7-SF12 controls are parameterized, but only SF9/BW500000 and SF9/BW812500 have been validated against CRC-positive recordings. To bound memory, configurations requiring more than 12 million IQ samples per packet window (including the scan advance) are rejected with an error.
 
+## Cross-platform CI/CD
+
+See [BUILDING.md](BUILDING.md) for Windows/Linux/macOS build commands, runtime dependencies, CI targets, and version-tag draft releases. Public CI builds disable VMProtect and license enforcement; they are not the protected commercial distribution.
+
 ## Build on Windows
 
 Requires MSYS2 with the UCRT64 toolchain. `build.ps1` locates MSYS2 through `-Msys2Root`, then `$env:MSYS2_ROOT`, then the usual install locations:

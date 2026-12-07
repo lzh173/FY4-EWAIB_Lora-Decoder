@@ -1,0 +1,165 @@
+name: Cross-platform build
+
+on:
+  push:
+    branches: [main, vmp]
+    tags: ['v*']
+  pull_request:
+    branches: [main, vmp]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: windows-x64, os: windows-2022, fftw: 'ON'}
+          - {name: linux-x64, os: ubuntu-24.04, fftw: 'ON'}
+          - {name: linux-x64-builtin-fft, os: ubuntu-24.04, fftw: 'OFF'}
+          - {name: macos-arm64, os: macos-15, fftw: 'ON'}
+          - {name: macos-x64, os: macos-15-intel, fftw: 'ON'}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-fftw
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libzstd-dev libfftw3-dev xorg-dev libgl1-mesa-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja zstd fftw
+
+      - name: Configure Windows (no licensing or SDK)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
+            -DLORA_USE_VMP=OFF -DLORA_REQUIRE_LICENSE=OFF \
+            -DLORA_STATIC_RUNTIME=ON -DLORA_USE_FFTW=ON
+          cmake --build build/ci --parallel 2
+          ctest --test-dir build/ci --output-on-failure
+          build/ci/lora_baseband.exe --help
+          if objdump -p build/ci/lora_baseband.exe | grep -Ei 'DLL Name:.*(libzstd|libfftw|libstdc\+\+|libgcc|libwinpthread|VMProtect)'; then
+            echo 'Unexpected non-system DLL dependency' >&2
+            exit 1
+          fi
+
+      - name: Configure Unix
+        if: runner.os != 'Windows'
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            args+=("-DCMAKE_PREFIX_PATH=$(brew --prefix)")
+          else
+            args+=(-DGLFW_BUILD_WAYLAND=OFF -DGLFW_BUILD_X11=ON)
+          fi
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
+            -DLORA_USE_VMP=OFF -DLORA_REQUIRE_LICENSE=OFF \
+            -DLORA_USE_FFTW=${{ matrix.fftw }} "${args[@]}"
+          cmake --build build/ci --parallel 2
+          ctest --test-dir build/ci --output-on-failure
+          build/ci/lora_baseband --help
+
+      - name: Package explicit allowlist (never archive release directory)
+        env:
+          PACKAGE_NAME: ${{ matrix.name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, shutil, zipfile
+          root = pathlib.Path('.')
+          stage = root / 'build' / 'package'
+          stage.mkdir(parents=True, exist_ok=True)
+          exe = 'lora_baseband.exe' if os.environ['RUNNER_OS'] == 'Windows' else 'lora_baseband'
+          for source in (root / 'build' / 'ci' / exe, root / 'LICENSE', root / 'README.md', root / 'BUILDING.md'):
+              shutil.copy2(source, stage / source.name)
+          (stage / 'BUILD-INFO.txt').write_text(
+              f"Commit: {os.environ['GITHUB_SHA']}\nRef: {os.environ['GITHUB_REF']}\n"
+              f"Platform: {os.environ['PACKAGE_NAME']}\nVMProtect: OFF; no license enforcement\n"
+              "Unix dependencies are NOT bundled. See BUILDING.md.\n", encoding='utf-8')
+          archive = root / 'build' / f"lora-baseband-{os.environ['PACKAGE_NAME']}.zip"
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+              for file in sorted(stage.iterdir()):
+                  z.write(file, arcname=file.name)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lora-baseband-${{ matrix.name }}
+          path: build/lora-baseband-${{ matrix.name }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Draft open-source release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require tag to belong to open-source main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lora-baseband-*
+          path: build/assets
+          merge-multiple: true
+      - name: Include exact matching source and checksums
+        working-directory: build/assets
+        run: |
+          git -C ../.. archive --format=tar.gz --prefix=lora-baseband-source/ "$GITHUB_SHA" > lora-baseband-source.tar.gz
+          sha256sum ./*.zip ./*.tar.gz > SHA256SUMS.txt
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          else
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes 'Unprotected open-source builds. Unix runtime dependencies are not bundled; see BUILDING.md. Review artifacts and checksums before publishing.'
+          fi
+          gh release upload "$TAG" build/assets/* --clobber

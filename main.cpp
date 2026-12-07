@@ -382,7 +382,15 @@ int cli(int argc,char** argv) {
 }
 void gui(int argc,char** argv) {
     if(!glfwInit()) {std::cerr<<"GLFW failed\n"; return;}
+#ifdef __APPLE__
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,2);
+    glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT,GL_TRUE);
+    const char* glsl_version="#version 150";
+#else
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3); glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+    const char* glsl_version="#version 130";
+#endif
     GLFWwindow* window=glfwCreateWindow(1100,760,"LoRa Baseband Decoder",nullptr,nullptr);
     if(!window) {glfwTerminate();return;}
     glfwMakeContextCurrent(window);glfwSwapInterval(1);
@@ -405,7 +413,7 @@ void gui(int argc,char** argv) {
     }
 #endif
     if(io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();
-    ImGui_ImplGlfw_InitForOpenGL(window,true);ImGui_ImplOpenGL3_Init("#version 130");
+    ImGui_ImplGlfw_InitForOpenGL(window,true);ImGui_ImplOpenGL3_Init(glsl_version);
     State state;Settings settings;
     if(argc>1 && argv[1][0]!='-')std::snprintf(settings.path,sizeof(settings.path),"%s",argv[1]);
     int selected=-1;char export_path[2048]={};
